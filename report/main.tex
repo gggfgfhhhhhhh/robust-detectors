@@ -1,0 +1,193 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\begin{document}
+
+\title{Leakage-Free Data Preparation and MLP-Based Intrusion Detection on CIC-IDS2017\\
+{\footnotesize \textsuperscript{*}Deep Learning in Cybersecurity (DLC) --- Assignment 1, Team: Robust Detectors}
+}
+
+\author{\IEEEauthorblockN{1\textsuperscript{st} [Your Name]}
+\IEEEauthorblockA{\textit{Astana IT University} \\
+Astana, Kazakhstan \\
+[your.email@astanait.edu.kz]}
+}
+
+\maketitle
+
+\begin{abstract}
+Claims of 99.9\% accuracy on public intrusion detection benchmarks such as CIC-IDS2017 are frequently inflated by data leakage, duplicate network flows, and improper preprocessing. In this work, we conduct a systematic audit of the eight CIC-IDS2017 CSV files and implement a strictly leakage-free pipeline for binary intrusion detection (\texttt{BENIGN} vs.\ attack). After removing redundant columns, repairing label encoding, and deduplicating exact and conflicting flow vectors prior to a stratified 70/15/15 split, we verify zero feature-vector overlap across train, validation, and test sets. We compare a PyTorch Multi-Layer Perceptron (MLP) trained with weighted binary cross-entropy and early stopping against Logistic Regression and HistGradientBoosting baselines. On the untouched test set, our best model achieves a PR-AUC of \textbf{[INSERT]} and an F1-score of \textbf{[INSERT]} at an FPR of \textbf{[INSERT]}\%. Finally, a controlled leakage experiment demonstrates how a naive pipeline artificially inflates PR-AUC by \textbf{[INSERT]} points due to \textbf{[INSERT]}\% test-to-train flow duplication.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Intrusion Detection, CIC-IDS2017, Data Leakage, Multi-Layer Perceptron, PR-AUC
+\end{IEEEkeywords}
+
+\section{Introduction}
+Network intrusion detection systems (NIDS) deployed in a Security Operations Centre (SOC) must distinguish malicious traffic from benign flows under severe class imbalance and high daily flow volumes. When evaluating vendor claims---such as 99.9\% accuracy on the CIC-IDS2017 dataset~\cite{sharafaldin2018toward}---accuracy is misleading because benign traffic dominates the dataset, and naive evaluation pipelines often suffer from information leakage~\cite{arp2022dos}.
+
+Data leakage occurs when information from the test set influences training, preprocessing, or model selection. In CIC-IDS2017, exact duplicate flows, conflicting labels, and testbed-specific identifiers (such as destination ports) allow models to memorize seen rows rather than learn generalizable attack behavior. The goal of this study is to establish a realistic, reproducible benchmark by auditing the raw data, constructing a leakage-free preprocessing and splitting pipeline, comparing classical baselines against a PyTorch MLP, and quantifying the exact inflation caused by a naive leaky pipeline. All code is available in our repository: \url{https://github.com/gggfgfhhhhhhh/robust-detectors}.
+
+\section{Data: Audit and Findings}
+We loaded all eight CIC-IDS2017 CSV files (`Monday` through `Friday`) with numeric features cast to \texttt{float32}, yielding \textbf{[INSERT: e.g., 2,830,743]} rows and 78 raw features plus \texttt{Label} and \texttt{day}. Table~\ref{tab:audit} summarizes the data quality issues identified during Task~1.
+
+\begin{table}[htbp]
+\caption{Raw CIC-IDS2017 Data Audit Summary (Task 1)}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Finding} & \textbf{Quantification} & \textbf{Conclusion} \\
+\midrule
+Exact duplicates & [INSERT] ([INSERT]\%) & Leaks test rows if split naively \\
+Conflicting vectors & [INSERT] vectors & Ambiguous ground truth \\
+NaN / Infinity & [INSERT] NaN, [INSERT] Inf & Breaks scalers and MLP \\
+Negative values & [INSERT] columns & Sentinel/overflow values \\
+Constant columns & [INSERT] columns & Zero variance; uninformative \\
+Identical columns & [INSERT] pairs & Redundant (\texttt{Fwd Header Length.1}) \\
+Label encoding & [INSERT] labels & Broken chars in Web Attacks \\
+\bottomrule
+\end{tabular}
+\label{tab:audit}
+\end{center}
+\end{table}
+
+\textbf{Most Dangerous Problem:} Exact duplicate rows (combined with conflicting duplicates) pose the highest risk to evaluation integrity. Under a random split, identical feature vectors appear in both training and test sets, turning evaluation into memorization rather than generalization.
+
+\textbf{Role of the Benign-Only Day:} Monday contains exclusively \texttt{BENIGN} traffic. It is essential because it captures baseline normal network activity (false-alarm behavior) independent of attack-session artifacts, allowing us to measure realistic False Positive Rates (FPR).
+
+\section{Method: Cleaning, Splits, and Models}
+\subsection{Cleaning and Leakage-Free Splits (Task 2)}
+Before any splitting, we: (1) removed identical columns (\texttt{Fwd Header Length.1}) and dropped \texttt{Destination Port} so models learn flow behavior rather than memorizing testbed port assignments; (2) repaired broken Unicode characters in Web Attack labels and created binary target $y \in \{0, 1\}$ (\texttt{BENIGN}=0, attack=1) while retaining the original \texttt{Label} for per-attack analysis; and (3) removed exact duplicate rows and conflicting feature vectors. Dropping columns \emph{before} deduplication is critical: removing \texttt{Destination Port} afterward would leave behind newly identical feature vectors across splits.
+
+We then performed a stratified 70\% / 15\% / 15\% split (\texttt{SEED=42}) into train (\textbf{[INSERT]}), validation (\textbf{[INSERT]}), and test (\textbf{[INSERT]}) sets. Using \texttt{sklearn.pipeline.Pipeline}, we fitted \texttt{InfToNan}, median \texttt{SimpleImputer}, \texttt{VarianceThreshold(0)}, \texttt{clip(0)+log1p}, and \texttt{StandardScaler} \emph{strictly on the training set} and only called \texttt{transform} on validation and test. Steps such as \texttt{log1p} and clipping are stateless (do not learn from data), whereas imputation, variance thresholding, and scaling learn statistics (medians, variances, means, standard deviations) and must never see validation or test rows. Hashing all feature vectors with \texttt{pd.util.hash\_pandas\_object} confirmed \textbf{0 / 0 / 0} overlap between splits, and a split manifest was saved.
+
+\subsection{Classical Baselines (Task 3)}
+To test whether a neural network is justified, we trained two baselines on identical splits and features:
+\begin{itemize}
+    \item \textbf{Logistic Regression} (\texttt{class\_weight="balanced"}): tuned $C \in \{0.01, 0.1, 1.0, 10.0\}$ on a stratified 250k subsample using validation PR-AUC, then retrained the best $C=\mathbf{[INSERT]}$ on the full training set.
+    \item \textbf{HistGradientBoostingClassifier} (\texttt{class\_weight="balanced"}): tuned \texttt{max\_iter}, \texttt{max\_depth}, and \texttt{learning\_rate} on the same subsample using validation PR-AUC, then retrained the best configuration on the full training set.
+\end{itemize}
+Logistic Regression reveals how much of the task is linearly separable, while tree-based boosting excels on tabular flow features due to non-linear threshold splits and robustness to skewed feature distributions.
+
+\subsection{PyTorch MLP (Task 4)}
+We implemented \texttt{MLPDetector} in PyTorch with two hidden layers ($128 \rightarrow 64$), ReLU activations, and Dropout ($p=0.3$), totaling \textbf{[INSERT]} trainable parameters. Class imbalance was handled via \texttt{BCEWithLogitsLoss(pos\_weight=...)} with $\text{pos\_weight} = N_{\text{neg}} / N_{\text{pos}}$ computed on the training set, which scales the positive-class gradient without distorting mini-batch sampling. Training used Adam ($\text{lr}=10^{-3}$, weight decay $10^{-4}$) and early stopping ($\text{patience}=4$) monitored on \emph{validation} PR-AUC (never on the test set, which would leak test performance into model selection). Across three random seeds (\texttt{42, 123, 2024}), the MLP achieved a validation PR-AUC of \textbf{[INSERT]} $\pm$ \textbf{[INSERT]}, demonstrating low seed variance and stable convergence.
+
+\section{Results}
+\subsection{Model Comparison on Untouched Test Set (Task 5)}
+Decision thresholds were selected on the validation set by maximizing F1-score and applied once to the untouched test set. Table~\ref{tab:results} reports the test-set comparison.
+
+\begin{table}[htbp]
+\caption{Test-Set Comparison Across All Models (Task 5)}
+\begin{center}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Model} & \textbf{PR-AUC} & \textbf{F1} & \textbf{Prec.} & \textbf{Rec.} & \textbf{FPR} & \textbf{Train (s)} \\
+\midrule
+LogReg & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] \\
+HistGB & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] \\
+MLP    & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] \\
+\bottomrule
+\end{tabular}
+\label{tab:results}
+\end{center}
+\end{table}
+
+% Uncomment once you export mlp_learning_curves.png from outputs/
+% \begin{figure}[htbp]
+% \centerline{\includegraphics[width=0.95\columnwidth]{mlp_learning_curves.png}}
+% \caption{MLP training/validation loss and validation PR-AUC per epoch (Seed 42).}
+% \label{fig:curves}
+% \end{figure}
+
+\subsection{Why PR-AUC, False Alarms, and Vendor Claim}
+PR-AUC is the primary metric because class imbalance makes accuracy and even ROC-AUC overly optimistic when negatives vastly outnumber positives. At our test FPR of \textbf{[INSERT]}\%, a SOC observing 1,000,000 flows per day would experience \textbf{[INSERT: FPR * 1,000,000]} false alarms per day. Consequently, the vendor's 99.9\% accuracy claim is not operationally meaningful without specifying the evaluation protocol, deduplication, PR-AUC, and daily false-alarm rate.
+
+\subsection{Per-Attack Recall and Error Analysis}
+Table~\ref{tab:per_attack} summarizes per-attack recall on the test set (with rare classes such as Heartbleed, SQL Injection, and Infiltration reported strictly as \texttt{detected / total} counts). Inspecting 10+ misclassified flows (False Negatives and False Positives) revealed that \textbf{[INSERT: describe which attack families are missed and common feature patterns]}.
+
+\begin{table}[htbp]
+\caption{Per-Attack Recall of Best Model on Test Set}
+\begin{center}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Attack Label} & \textbf{Detected / Total} & \textbf{Recall} \\
+\midrule
+DDoS / DoS Hulk / PortScan / ... & [INSERT] / [INSERT] & [INSERT] \\
+Heartbleed / SQL Injection / Infiltration & [INSERT] / [INSERT] & (count only) \\
+\bottomrule
+\end{tabular}
+\label{tab:per_attack}
+\end{center}
+\end{table}
+
+\section{Leakage Experiment}
+To measure leakage inflation (Task~6), we built a deliberately naive pipeline: no deduplication, \texttt{StandardScaler} fitted on the entire raw dataset, and a random 85/15 split. In this naive split, \textbf{[INSERT]} test rows (\textbf{[INSERT]}\%) had an exact copy in the training set. Table~\ref{tab:leakage} compares the clean and naive pipelines.
+
+\begin{table}[htbp]
+\caption{Clean vs.\ Naive (Leaky) Pipeline Comparison (Task 6)}
+\begin{center}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Pipeline} & \textbf{PR-AUC} & \textbf{F1} & \textbf{Precision} & \textbf{Recall} & \textbf{FPR} \\
+\midrule
+Clean (Ours) & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] \\
+Naive (Leaky) & [INSERT] & [INSERT] & [INSERT] & [INSERT] & [INSERT] \\
+\bottomrule
+\end{tabular}
+\label{tab:leakage}
+\end{center}
+\end{table}
+
+The naive numbers are artificially higher because the model memorizes duplicated flows and benefits from global test-set scaling statistics; they must never be reported as deployment performance. Reviewers can detect such leakage by checking whether exact duplicates were removed prior to splitting, verifying whether reported row counts match raw CIC-IDS2017 totals ($\sim$2.83M), and looking for suspiciously near-1.00 metrics on rare attacks.
+
+\section{Discussion and Limitations}
+Our results have several important limitations:
+\begin{itemize}
+    \item \textbf{Testbed and temporal scope:} CIC-IDS2017 was generated in a 2017 simulated environment; performance on modern production SOC traffic is not guaranteed.
+    \item \textbf{Labelling errors:} As documented by Engelen et al.~\cite{engelen2021troubleshooting}, CIC-IDS2017 contains mislabelled flows in the raw CSVs that cannot be corrected from flow features alone.
+    \item \textbf{Rare attacks:} Heartbleed, SQL Injection, and Infiltration have too few test samples for statistically reliable recall estimates.
+\end{itemize}
+
+\section{Conclusion}
+Removing duplicate flows, conflicting labels, and port shortcuts alongside train-only preprocessing eliminates evaluation leakage on CIC-IDS2017. While \textbf{[INSERT: best model]} achieved the strongest PR-AUC (\textbf{[INSERT]}), our leakage experiment proves that naive pipelines inflate performance by memorizing \textbf{[INSERT]}\% of test flows. Realistic SOC evaluation requires PR-AUC, strict split isolation, and daily false-alarm analysis.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\appendices
+\section{Evidence (Screenshots)}
+\textit{Insert screenshots of executed notebook cells (showing code, execution counter, and output) for Tasks 1--6:}
+\begin{itemize}
+    \item \textbf{Fig. A1.} Task 1: Label distribution per day.
+    \item \textbf{Fig. A2.} Task 1: Duplicate and conflicting label counts.
+    \item \textbf{Fig. A3.} Task 1: Final data audit table.
+    \item \textbf{Fig. A4.} Task 2: Row counts before/after deduplication and split sizes.
+    \item \textbf{Fig. A5.} Task 2: Preprocessing pipeline fit on train and overlap check (0 / 0 / 0).
+    \item \textbf{Fig. A6.} Task 3: Hyperparameter search loops and validation PR-AUC tables.
+    \item \textbf{Fig. A7.} Task 4: MLP model class and training loop with early stopping.
+    \item \textbf{Fig. A8.} Task 4: Learning curves, 3-seed results (mean $\pm$ std), parameter count, timings.
+    \item \textbf{Fig. A9.} Task 5: Test-set evaluation cell, metric table, confusion matrix, per-attack recall.
+    \item \textbf{Fig. A10.} Task 6: Naive pipeline code, test-in-train copy count, side-by-side comparison.
+\end{itemize}
+
+\section{Individual Contribution and Disclosure}
+\textbf{Team Contributions:}
+\begin{itemize}
+    \item \textbf{[Your Name]}: Tasks 1--6 implementation, notebook execution, report writing (commits: \texttt{[INSERT COMMIT HASHES]}).
+\end{itemize}
+
+\textbf{Reused Code, Data, and AI Disclosure:}
+\begin{itemize}
+    \item \textbf{Data:} Official CIC-IDS2017 \texttt{MachineLearningCSV.zip}.
+    \item \textbf{Libraries:} PyTorch, scikit-learn, pandas, NumPy, matplotlib.
+    \item \textbf{Generative AI Disclosure:} Used Antigravity AI coding assistant to structure the initial notebook template, preprocessing pipeline boilerplate, and IEEE LaTeX report template; all code execution, metric verification, and conceptual answers were independently reviewed and verified by the author.
+\end{itemize}
+
+\end{document}

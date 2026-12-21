@@ -1,0 +1,21 @@
+# Dataset & archives (NEVER commit CIC-IDS2017 data!)
+data/
+*.csv
+*.zip
+*.md5
+MachineLearningCSV/
+
+# Outputs & checkpoints
+outputs/
+*.pt
+*.pth
+*.png
+split_manifest.json
+
+# Python / Jupyter
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+.DS_Store
